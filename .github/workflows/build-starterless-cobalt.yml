@@ -211,7 +211,12 @@ jobs:
         if: ${{ always() }}
         shell: bash
         run: |
+          # A cancelled step leaves the build container running and still
+          # writing to the cache, which makes the cache tarball fail.
+          docker ps -q | xargs -r docker kill >/dev/null 2>&1 || true
           docker run --rm -v "$GITHUB_WORKSPACE/workdir/ccache:/ccache" -e CCACHE_DIR=/ccache cobalt-build-evergreen:latest ccache -s || true
+          # The container writes as root; actions/cache archives as the runner user.
+          sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE/workdir/ccache" || true
           du -sh "$GITHUB_WORKSPACE/workdir/ccache" || true
 
       - name: Save Cobalt compiler cache
