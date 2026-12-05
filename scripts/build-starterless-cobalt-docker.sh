@@ -64,18 +64,42 @@ mkdir -p "$(dirname "$build_log")"
 # existing compiled Cobalt objects for an incremental rebuild.
 rm -rf "$cobalt_root/$out_dir/content/web/adblock"
 
+# Optional compiler cache. When COBALT_CCACHE_DIR is set (CI restores it from
+# actions/cache), every compile goes through ccache so unchanged translation
+# units are reused across clean checkouts.
+ccache_docker_args=()
+gn_ccache_arg=""
+ccache_stats=""
+if [[ -n "${COBALT_CCACHE_DIR:-}" ]]; then
+  mkdir -p "$COBALT_CCACHE_DIR"
+  chmod 0777 "$COBALT_CCACHE_DIR"
+  ccache_docker_args=(
+    -v "$COBALT_CCACHE_DIR:/ccache"
+    -e CCACHE_DIR=/ccache
+    -e CCACHE_BASEDIR=/code
+    -e CCACHE_COMPILERCHECK=content
+    -e CCACHE_COMPRESS=1
+    -e CCACHE_MAXSIZE="${CCACHE_MAXSIZE:-3G}"
+    -e CCACHE_SLOPPINESS=time_macros,include_file_mtime,include_file_ctime
+  )
+  gn_ccache_arg=' cc_wrapper="ccache"'
+  ccache_stats="ccache -z && "
+  echo "Using ccache in $COBALT_CCACHE_DIR"
+fi
+
 echo "Starting the long Cobalt webos-arm build with $parallel jobs."
 echo "Complete build log: $build_log"
 docker run --rm --platform linux/amd64 \
   -v "$cobalt_root:/code" \
   -v "$sdk_volume:/sdk" \
   -v "$sdl_root:/sdl:ro" \
+  "${ccache_docker_args[@]}" \
   -w /code \
   -e PYTHONPATH=/code \
   -e WEBOS_SDK_ROOT=/sdk/arm-webos-linux-gnueabi_sdk-buildroot \
   -e SDL2_BUNDLE_DIR=/sdl \
   cobalt-build-evergreen:latest \
-  sh -c "git config --global --add safe.directory /code && gn --script-executable=python3 gen '$out_dir' --args='target_platform=\"webos-arm\" build_type=\"$build_type\" target_cpu=\"arm\" sb_api_version=13 is_clang=false' && ninja -v -j '$parallel' -C '$out_dir' cobalt && \
+  sh -c "git config --global --add safe.directory /code && ${ccache_stats}gn --script-executable=python3 gen '$out_dir' --args='target_platform=\"webos-arm\" build_type=\"$build_type\" target_cpu=\"arm\" sb_api_version=13 is_clang=false${gn_ccache_arg}' && ninja -v -j '$parallel' -C '$out_dir' cobalt && \
     mkdir -p '$out_dir/lib' '$out_dir/content/licenses' && \
     cp out/fdk-aac-webos/bundle/libfdk-aac.so out/fdk-aac-webos/bundle/fdk-aac-build.txt '$out_dir/lib/' && \
     cp out/fdk-aac-webos/bundle/fdk-aac.txt '$out_dir/content/licenses/'" \

@@ -65,6 +65,10 @@ jobs:
           echo "Cobalt ref:     ${{ inputs.cobalt_ref }}"
           echo "Build type:     ${{ inputs.build_type }}"
 
+      - name: Check webOS storage fallback
+        shell: bash
+        run: bash scripts/test-webos-home-directory.sh
+
       - name: Resolve artifact metadata
         id: meta
         env:
@@ -168,7 +172,7 @@ jobs:
           set -euo pipefail
           docker build -t cobalt-build-evergreen:latest - <<'EOF'
           FROM cobalt-build-evergreen:latest
-          RUN apt update -qqy && apt install -qqy --no-install-recommends cmake gawk libwayland-bin && /opt/clean-after-apt.sh
+          RUN apt update -qqy && apt install -qqy --no-install-recommends ccache cmake gawk libwayland-bin && /opt/clean-after-apt.sh
           EOF
 
       - name: Build patched SDL-webOS bundle
@@ -182,12 +186,36 @@ jobs:
           git -C "$COBALT_SOURCE_DIR" restore --source=HEAD --worktree -- docker-compose.yml docker/linux/base/Dockerfile docker/linux/base/build/Dockerfile
           git -C "$COBALT_SOURCE_DIR" diff --quiet -- docker-compose.yml docker/linux/base/Dockerfile docker/linux/base/build/Dockerfile
 
+      - name: Restore Cobalt compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ github.workspace }}/workdir/ccache
+          key: ccache-${{ inputs.cobalt_ref }}-${{ inputs.build_type }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-${{ inputs.cobalt_ref }}-${{ inputs.build_type }}-
+
       - name: Build Cobalt
+        env:
+          COBALT_CCACHE_DIR: ${{ github.workspace }}/workdir/ccache
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p output
           bash scripts/build-starterless-cobalt-docker.sh
+
+      - name: Show compiler cache statistics
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE/workdir/ccache:/ccache" -e CCACHE_DIR=/ccache cobalt-build-evergreen:latest ccache -s || true
+          du -sh "$GITHUB_WORKSPACE/workdir/ccache" || true
+
+      - name: Save Cobalt compiler cache
+        if: ${{ always() }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ github.workspace }}/workdir/ccache
+          key: ccache-${{ inputs.cobalt_ref }}-${{ inputs.build_type }}-${{ github.run_id }}
 
       - name: Create Cobalt runtime archive
         id: archive
