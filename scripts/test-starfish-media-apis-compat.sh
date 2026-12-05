@@ -62,7 +62,8 @@ class StarfishMediaAPIs {
  private:
   char padding[4096];
 };
-static void (*g_callback)(int, long long, const char*) = nullptr;
+#include <map>
+static std::map<const void*, void (*)(int, long long, const char*)> g_callbacks;
 StarfishMediaAPIs::StarfishMediaAPIs(const char*) {}
 StarfishMediaAPIs::~StarfishMediaAPIs() {}
 std::string StarfishMediaAPIs::Feed(const char* payload) {
@@ -70,11 +71,13 @@ std::string StarfishMediaAPIs::Feed(const char* payload) {
 }
 bool StarfishMediaAPIs::Load(const char*,
                              void (*callback)(int, long long, const char*)) {
-  g_callback = callback;
+  g_callbacks[this] = callback;
   return true;
 }
-extern "C" void fake_fire(int type, long long value, const char* text) {
-  if (g_callback) g_callback(type, value, text);
+extern "C" void fake_fire(const void* api, int type, long long value,
+                          const char* text) {
+  auto it = g_callbacks.find(api);
+  if (it != g_callbacks.end() && it->second) it->second(type, value, text);
 }
 extern "C" const char* fake_variant() { return "legacy"; }
 EOF
@@ -93,8 +96,11 @@ class StarfishMediaAPIs {
  private:
   char padding[4096];
 };
-static void (*g_callback)(int, long long, const char*, void*) = nullptr;
-static void* g_data = nullptr;
+#include <map>
+#include <utility>
+static std::map<const void*,
+                std::pair<void (*)(int, long long, const char*, void*), void*>>
+    g_callbacks;
 StarfishMediaAPIs::StarfishMediaAPIs(const char*) {}
 StarfishMediaAPIs::~StarfishMediaAPIs() {}
 std::string StarfishMediaAPIs::Feed(const char* payload) {
@@ -103,14 +109,16 @@ std::string StarfishMediaAPIs::Feed(const char* payload) {
 bool StarfishMediaAPIs::Load(const char*,
                              void (*callback)(int, long long, const char*, void*),
                              void* data) {
-  g_callback = callback;
-  g_data = data;
+  g_callbacks[this] = std::make_pair(callback, data);
   return true;
 }
 bool StarfishMediaAPIs::setHdrInfo(const char*) { return true; }
 bool StarfishMediaAPIs::setVolume(const char*) { return false; }
-extern "C" void fake_fire(int type, long long value, const char* text) {
-  if (g_callback) g_callback(type, value, text, g_data);
+extern "C" void fake_fire(const void* api, int type, long long value,
+                          const char* text) {
+  auto it = g_callbacks.find(api);
+  if (it != g_callbacks.end() && it->second.first)
+    it->second.first(type, value, text, it->second.second);
 }
 extern "C" const char* fake_variant() { return "modern"; }
 EOF
@@ -121,7 +129,8 @@ cat > "$work/main.cc" <<'EOF'
 #include <cstring>
 #include <string>
 #include <starfish-media-pipeline/StarfishMediaAPIs.h>
-extern "C" void fake_fire(int type, long long value, const char* text);
+extern "C" void fake_fire(const void* api, int type, long long value,
+                          const char* text);
 extern "C" const char* fake_variant();
 struct Context { int calls = 0; int last_type = -1; long long last_value = 0; };
 static void OnEvent(int type, int64_t value, const char*, void* data) {
@@ -135,7 +144,7 @@ int main() {
   StarfishMediaAPIs api;
   Context context;
   assert(api.Load("{}", OnEvent, &context));
-  fake_fire(PF_EVENT_TYPE_STR_STATE_UPDATE__LOADCOMPLETED, 42, "loaded");
+  fake_fire(&api, PF_EVENT_TYPE_STR_STATE_UPDATE__LOADCOMPLETED, 42, "loaded");
   assert(context.calls == 1 && context.last_value == 42);
   for (int i = 0; i < 1000; ++i) {
     const std::string feed = api.Feed("x");
@@ -144,11 +153,34 @@ int main() {
   assert(api.setHdrInfo("{}") == !legacy);
   // Missing setVolume must not fail playback; the modern fake rejects.
   assert(api.setVolume("{}") == legacy);
-  fake_fire(PF_EVENT_TYPE_STR_STATE_UPDATE__UNLOADCOMPLETED, 7, "unloaded");
-  assert(context.calls == 2 && context.last_value == 7);
-  // A legacy pipeline that reported its unload is no longer routed.
-  fake_fire(1, 9, "late");
-  assert(context.calls == (legacy ? 2 : 3));
+  // A second pipeline loads before the first reports its unload (seek
+  // recreating the pipeline): each must keep receiving only its own events.
+  {
+    StarfishMediaAPIs next;
+    Context next_context;
+    assert(next.Load("{}", OnEvent, &next_context));
+    fake_fire(&api, PF_EVENT_TYPE_STR_STATE_UPDATE__UNLOADCOMPLETED, 7,
+              "unloaded");
+    assert(context.calls == 2 && context.last_value == 7);
+    assert(next_context.calls == 0);
+    fake_fire(&next, PF_EVENT_TYPE_STR_STATE_UPDATE__LOADCOMPLETED, 11,
+              "loaded");
+    assert(next_context.calls == 1 && next_context.last_value == 11);
+    assert(context.calls == 2);
+    // A legacy pipeline that reported its unload is no longer routed.
+    fake_fire(&api, 1, 9, "late");
+    assert(context.calls == (legacy ? 2 : 3));
+    fake_fire(&next, 1, 13, "still routed");
+    assert(next_context.calls == 2 && next_context.last_value == 13);
+  }
+  // Many loads without unloads must keep routing the newest pipelines.
+  for (int i = 0; i < 40; ++i) {
+    StarfishMediaAPIs extra;
+    Context extra_context;
+    assert(extra.Load("{}", OnEvent, &extra_context));
+    fake_fire(&extra, 1, i, "extra");
+    assert(extra_context.calls == 1 && extra_context.last_value == i);
+  }
   std::printf("OK   %s libplayerAPIs\n", fake_variant());
   return 0;
 }

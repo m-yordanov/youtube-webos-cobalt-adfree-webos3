@@ -11,6 +11,9 @@
 #include <string>
 #include <vector>
 
+// Same directory, so host tests that include this header compile it too.
+#include "webos_version.h"
+
 namespace starboard {
 namespace shared {
 namespace webos {
@@ -116,8 +119,17 @@ inline int SharedAvBackendMode() {
   static const int mode = [] {
     const std::string persistent = PersistentSharedAvMarkerPath();
     const char* source = nullptr;
-    const int configured = ReadConfiguredSharedAvBackendMode(
+    int configured = ReadConfiguredSharedAvBackendMode(
         kVolatileSharedAvMarkerPath, persistent.c_str(), &source);
+    // webOS 3.x Starfish rejects the shared A/V Load (error 18/61456 on an
+    // LG UH600V, webos_release 2.2.3) while the legacy video-only decoder
+    // plays, so default to it there. Explicit overrides still win.
+    const int webos_release = WebOsMajorVersion();
+    if (source && std::strcmp(source, "default") == 0 && webos_release > 0 &&
+        webos_release < 4) {
+      configured = 0;
+      source = "default for webos_release < 4";
+    }
     std::fprintf(stderr, "[YTAF shared A/V] backend mode %d (%s)\n",
                  configured, source ? source : "default");
     return configured;

@@ -22,6 +22,8 @@
 #include "starboard/webos/arm/launch_parameters.h"
 #include "starboard/webos/arm/system_platform_error.h"
 #include "starboard/webos/arm/window_internal.h"
+// Last: redirects SB_LOG in this file to the gold-build log.
+#include "starboard/webos/arm/ytaf_log.h"
 
 namespace starboard {
 namespace shared {

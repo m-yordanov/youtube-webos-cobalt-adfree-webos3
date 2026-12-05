@@ -12,6 +12,8 @@
 #include "starboard/common/string.h"
 #include "starboard/shared/starboard/media/mime_type.h"
 #include "starboard/webos/arm/application_sdl.h"
+// Last: redirects SB_LOG in this file to the gold-build log.
+#include "starboard/webos/arm/ytaf_log.h"
 
 namespace starboard {
 namespace shared {
@@ -319,7 +321,7 @@ void StarfishVideoDecoder::InitializePipeline(
                << " at " << width << "x" << height
                << " with adaptive maximum " << capabilities.width << "x"
                << capabilities.height << "@" << capabilities.frame_rate
-               << " using window " << window_id;
+               << " using window " << window_id << " payload " << payload;
   media_api_->notifyForeground();
   ApplicationSdl::Get()->SetStarfishMediaId(media_api_->getMediaID());
   if (!media_api_->Load(payload.c_str(), &StarfishVideoDecoder::PlayerCallback,
@@ -626,8 +628,12 @@ void StarfishVideoDecoder::HandlePlayerEvent(int type,
     }
     return;
   }
-  SB_LOG(INFO) << "Starfish event type=" << type << " value=" << num_value
-               << " text=" << (str_value ? str_value : "");
+  // Some event types repeat for every buffer; keep the first ones per type.
+  static std::atomic<int> logged_events[64];
+  if (type < 0 || type >= 64 || logged_events[type].fetch_add(1) < 24) {
+    SB_LOG(INFO) << "Starfish event type=" << type << " value=" << num_value
+                 << " text=" << (str_value ? str_value : "");
+  }
   if (type == PF_EVENT_TYPE_STR_STATE_UPDATE__LOADCOMPLETED) {
     load_completed_.store(true);
     if (decoder_thread_) {

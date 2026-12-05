@@ -88,26 +88,91 @@ const StarfishEntryPoints& EntryPoints() {
   return entry_points;
 }
 
-// The legacy callback has no user data, so route it to the most recently
-// loaded pipeline. Cobalt unloads a pipeline before loading the next one.
-std::recursive_mutex g_legacy_route_mutex;
-DataCallback g_legacy_route_callback = nullptr;
-void* g_legacy_route_data = nullptr;
+// The legacy callback carries no user data, and the library keeps one
+// callback per StarfishMediaAPIs instance. Each loaded instance therefore gets
+// its own slot with its own trampoline function, so a late event from a
+// pipeline being torn down (e.g. its UNLOADCOMPLETED after a seek created the
+// next pipeline) never reaches, or unhooks, another pipeline's owner.
+constexpr int kLegacySlotCount = 16;
 
-void LegacyCallbackTrampoline(int type, int64_t value, const char* text) {
-  std::lock_guard<std::recursive_mutex> lock(g_legacy_route_mutex);
-  DataCallback callback = g_legacy_route_callback;
-  void* data = g_legacy_route_data;
-  if (callback) {
-    callback(type, value, text, data);
+struct LegacyRoute {
+  std::recursive_mutex mutex;
+  const StarfishMediaAPIs* owner = nullptr;
+  DataCallback callback = nullptr;
+  void* data = nullptr;
+  unsigned long long sequence = 0;
+};
+
+LegacyRoute g_legacy_routes[kLegacySlotCount];
+std::mutex g_legacy_slot_mutex;
+unsigned long long g_legacy_sequence = 0;
+
+void DispatchLegacyEvent(int slot,
+                         int type,
+                         int64_t value,
+                         const char* text) {
+  LegacyRoute& route = g_legacy_routes[slot];
+  // Held across the callback: once UNLOADCOMPLETED clears the route, no other
+  // event can still be running into the owner, which may then free |data|.
+  std::lock_guard<std::recursive_mutex> lock(route.mutex);
+  if (route.callback) {
+    route.callback(type, value, text, route.data);
   }
-  // Nothing may reach a pipeline after it reported its unload; its owner is
-  // free to destroy the callback context from here on.
-  if (type == PF_EVENT_TYPE_STR_STATE_UPDATE__UNLOADCOMPLETED &&
-      g_legacy_route_callback == callback && g_legacy_route_data == data) {
-    g_legacy_route_callback = nullptr;
-    g_legacy_route_data = nullptr;
+  if (type == PF_EVENT_TYPE_STR_STATE_UPDATE__UNLOADCOMPLETED) {
+    route.owner = nullptr;
+    route.callback = nullptr;
+    route.data = nullptr;
   }
+}
+
+template <int Slot>
+void LegacySlotTrampoline(int type, int64_t value, const char* text) {
+  DispatchLegacyEvent(Slot, type, value, text);
+}
+
+const LegacyCallback kLegacyTrampolines[kLegacySlotCount] = {
+    &LegacySlotTrampoline<0>,  &LegacySlotTrampoline<1>,
+    &LegacySlotTrampoline<2>,  &LegacySlotTrampoline<3>,
+    &LegacySlotTrampoline<4>,  &LegacySlotTrampoline<5>,
+    &LegacySlotTrampoline<6>,  &LegacySlotTrampoline<7>,
+    &LegacySlotTrampoline<8>,  &LegacySlotTrampoline<9>,
+    &LegacySlotTrampoline<10>, &LegacySlotTrampoline<11>,
+    &LegacySlotTrampoline<12>, &LegacySlotTrampoline<13>,
+    &LegacySlotTrampoline<14>, &LegacySlotTrampoline<15>,
+};
+
+// Reuses the slot already bound to |owner|, else a free slot, else the least
+// recently loaded one (its pipeline never reported an unload).
+int BindLegacySlot(const StarfishMediaAPIs* owner,
+                   DataCallback callback,
+                   void* data) {
+  std::lock_guard<std::mutex> slots_lock(g_legacy_slot_mutex);
+  int chosen = -1;
+  for (int i = 0; i < kLegacySlotCount && chosen < 0; ++i) {
+    std::lock_guard<std::recursive_mutex> lock(g_legacy_routes[i].mutex);
+    if (g_legacy_routes[i].owner == owner) chosen = i;
+  }
+  for (int i = 0; i < kLegacySlotCount && chosen < 0; ++i) {
+    std::lock_guard<std::recursive_mutex> lock(g_legacy_routes[i].mutex);
+    if (!g_legacy_routes[i].callback) chosen = i;
+  }
+  if (chosen < 0) {
+    chosen = 0;
+    for (int i = 1; i < kLegacySlotCount; ++i) {
+      if (g_legacy_routes[i].sequence < g_legacy_routes[chosen].sequence) {
+        chosen = i;
+      }
+    }
+    std::fprintf(stderr, "[ytaf-starfish] reusing legacy callback slot %d\n",
+                 chosen);
+  }
+  LegacyRoute& route = g_legacy_routes[chosen];
+  std::lock_guard<std::recursive_mutex> lock(route.mutex);
+  route.owner = owner;
+  route.callback = callback;
+  route.data = data;
+  route.sequence = ++g_legacy_sequence;
+  return chosen;
 }
 
 }  // namespace
@@ -126,12 +191,8 @@ bool StarfishMediaAPIs::Load(const char* payload,
     std::fprintf(stderr, "[ytaf-starfish] no usable StarfishMediaAPIs::Load\n");
     return false;
   }
-  {
-    std::lock_guard<std::recursive_mutex> lock(g_legacy_route_mutex);
-    g_legacy_route_callback = callback;
-    g_legacy_route_data = data;
-  }
-  return entry_points.load_legacy(this, payload, &LegacyCallbackTrampoline);
+  const int slot = BindLegacySlot(this, callback, data);
+  return entry_points.load_legacy(this, payload, kLegacyTrampolines[slot]);
 }
 
 std::string StarfishMediaAPIs::Feed(const char* payload) {

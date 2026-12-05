@@ -607,6 +607,8 @@ def main() -> None:
         header_link = include_root / "starboard/webos/arm/starfish_video_decoder.h"
         header_link.parent.mkdir(parents=True, exist_ok=True)
         header_link.symlink_to(DECODER_H)
+        log_link = include_root / "starboard/webos/arm/ytaf_log.h"
+        log_link.symlink_to(DECODER_H.parent / "ytaf_log.h")
 
         test_cc = root / "test_main.cc"
         test_cc.write_text(TEST_MAIN, encoding="utf-8")
