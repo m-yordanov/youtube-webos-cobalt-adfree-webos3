@@ -69,6 +69,10 @@ jobs:
         shell: bash
         run: bash scripts/test-webos-home-directory.sh
 
+      - name: Check StarfishMediaAPIs compatibility layer
+        shell: bash
+        run: bash scripts/test-starfish-media-apis-compat.sh
+
       - name: Resolve artifact metadata
         id: meta
         env:

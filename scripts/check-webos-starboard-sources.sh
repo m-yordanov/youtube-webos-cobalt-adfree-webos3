@@ -43,6 +43,7 @@ for source in \
   get_home_directory.cc \
   main.cc \
   player_set_bounds.cc \
+  starfish_media_apis_compat.cc \
   system_get_device_type.cc \
   system_get_property.cc \
   system_raise_platform_error.cc \

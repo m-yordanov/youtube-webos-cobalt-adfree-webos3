@@ -19,6 +19,7 @@ static_library("starboard_platform") {
     "starfish_av_components.cc",
     "starfish_av_components.h",
     "starfish_av_session_state.h",
+    "starfish_media_apis_compat.cc",
     "starfish_audio_timing.h",
     "starfish_video_configuration.h",
     "starfish_video_decoder.cc",

@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# Host check for cobalt-platform/webos/arm/starfish_media_apis_compat.cc.
+#
+# The fakes spell int64_t as long long so their exported names match the
+# 32-bit ARM mangling the compat layer looks up (int64_t is long on x86-64).
+#
+# Builds two fake libplayerAPIs variants and links the compat layer against
+# each one:
+#   legacy  - webOS 3.x shape: Load(payload, callback) only, Feed() returning
+#             the copy-on-write std::string, no setHdrInfo/setVolume.
+#   modern  - webOS 4+ shape: Load(payload, callback, data), Feed() returning
+#             the C++11 std::string, setHdrInfo/setVolume present.
+# Verifies forwarding, callback routing with user data, the COW Feed result
+# and the defaults for missing members.
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source_file="$repo_root/cobalt-platform/webos/arm/starfish_media_apis_compat.cc"
+cxx="${CXX:-c++}"
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/include/starfish-media-pipeline"
+
+# Minimal stand-in for the SDK header: same class name, member signatures and
+# event constants the compat layer uses.
+cat > "$work/include/starfish-media-pipeline/StarfishMediaAPIs.h" <<'EOF'
+#pragma once
+#include <cstdint>
+#include <string>
+class StarfishMediaAPIs {
+ public:
+  StarfishMediaAPIs(const char* uid = nullptr);
+  ~StarfishMediaAPIs();
+  std::string Feed(const char* payload);
+  bool Load(const char* payload,
+            void(callback)(int type, int64_t numValue, const char* strValue));
+  bool Load(const char* payload,
+            void(callback)(int type, int64_t numValue, const char* strValue,
+                           void* data),
+            void* data);
+  bool setHdrInfo(const char* message);
+  bool setVolume(const char* message);
+ private:
+  char padding[4096];
+};
+enum PF_EVENT_T {
+  PF_EVENT_TYPE_STR_STATE_UPDATE__LOADCOMPLETED = 0x16,
+  PF_EVENT_TYPE_STR_STATE_UPDATE__UNLOADCOMPLETED = 0x17,
+};
+EOF
+
+# Legacy library, compiled with the pre-C++11 std::string ABI.
+cat > "$work/legacy.cc" <<'EOF'
+#include <string>
+class StarfishMediaAPIs {
+ public:
+  StarfishMediaAPIs(const char* uid);
+  ~StarfishMediaAPIs();
+  std::string Feed(const char* payload);
+  bool Load(const char* payload, void (*callback)(int, long long, const char*));
+ private:
+  char padding[4096];
+};
+static void (*g_callback)(int, long long, const char*) = nullptr;
+StarfishMediaAPIs::StarfishMediaAPIs(const char*) {}
+StarfishMediaAPIs::~StarfishMediaAPIs() {}
+std::string StarfishMediaAPIs::Feed(const char* payload) {
+  return std::string("legacy-feed:") + payload;
+}
+bool StarfishMediaAPIs::Load(const char*,
+                             void (*callback)(int, long long, const char*)) {
+  g_callback = callback;
+  return true;
+}
+extern "C" void fake_fire(int type, long long value, const char* text) {
+  if (g_callback) g_callback(type, value, text);
+}
+extern "C" const char* fake_variant() { return "legacy"; }
+EOF
+
+cat > "$work/modern.cc" <<'EOF'
+#include <string>
+class StarfishMediaAPIs {
+ public:
+  StarfishMediaAPIs(const char* uid);
+  ~StarfishMediaAPIs();
+  std::string Feed(const char* payload);
+  bool Load(const char* payload,
+            void (*callback)(int, long long, const char*, void*), void* data);
+  bool setHdrInfo(const char* message);
+  bool setVolume(const char* message);
+ private:
+  char padding[4096];
+};
+static void (*g_callback)(int, long long, const char*, void*) = nullptr;
+static void* g_data = nullptr;
+StarfishMediaAPIs::StarfishMediaAPIs(const char*) {}
+StarfishMediaAPIs::~StarfishMediaAPIs() {}
+std::string StarfishMediaAPIs::Feed(const char* payload) {
+  return std::string("modern-feed:") + payload;
+}
+bool StarfishMediaAPIs::Load(const char*,
+                             void (*callback)(int, long long, const char*, void*),
+                             void* data) {
+  g_callback = callback;
+  g_data = data;
+  return true;
+}
+bool StarfishMediaAPIs::setHdrInfo(const char*) { return true; }
+bool StarfishMediaAPIs::setVolume(const char*) { return false; }
+extern "C" void fake_fire(int type, long long value, const char* text) {
+  if (g_callback) g_callback(type, value, text, g_data);
+}
+extern "C" const char* fake_variant() { return "modern"; }
+EOF
+
+cat > "$work/main.cc" <<'EOF'
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <starfish-media-pipeline/StarfishMediaAPIs.h>
+extern "C" void fake_fire(int type, long long value, const char* text);
+extern "C" const char* fake_variant();
+struct Context { int calls = 0; int last_type = -1; long long last_value = 0; };
+static void OnEvent(int type, int64_t value, const char*, void* data) {
+  Context* context = static_cast<Context*>(data);
+  ++context->calls;
+  context->last_type = type;
+  context->last_value = value;
+}
+int main() {
+  const bool legacy = std::strcmp(fake_variant(), "legacy") == 0;
+  StarfishMediaAPIs api;
+  Context context;
+  assert(api.Load("{}", OnEvent, &context));
+  fake_fire(PF_EVENT_TYPE_STR_STATE_UPDATE__LOADCOMPLETED, 42, "loaded");
+  assert(context.calls == 1 && context.last_value == 42);
+  for (int i = 0; i < 1000; ++i) {
+    const std::string feed = api.Feed("x");
+    assert(feed == (legacy ? "legacy-feed:x" : "modern-feed:x"));
+  }
+  assert(api.setHdrInfo("{}") == !legacy);
+  // Missing setVolume must not fail playback; the modern fake rejects.
+  assert(api.setVolume("{}") == legacy);
+  fake_fire(PF_EVENT_TYPE_STR_STATE_UPDATE__UNLOADCOMPLETED, 7, "unloaded");
+  assert(context.calls == 2 && context.last_value == 7);
+  // A legacy pipeline that reported its unload is no longer routed.
+  fake_fire(1, 9, "late");
+  assert(context.calls == (legacy ? 2 : 3));
+  std::printf("OK   %s libplayerAPIs\n", fake_variant());
+  return 0;
+}
+EOF
+
+flags=(-std=c++14 -Wall -Wextra -Werror -fPIC)
+mkdir -p "$work/legacy" "$work/modern"
+"$cxx" "${flags[@]}" -D_GLIBCXX_USE_CXX11_ABI=0 -shared "$work/legacy.cc" \
+  -o "$work/legacy/libplayerAPIs.so"
+"$cxx" "${flags[@]}" -shared "$work/modern.cc" -o "$work/modern/libplayerAPIs.so"
+
+for variant in legacy modern; do
+  "$cxx" "${flags[@]}" -I"$work/include" "$source_file" "$work/main.cc" \
+    -Wl,--no-as-needed -L"$work/$variant" -lplayerAPIs -ldl \
+    -Wl,-rpath,"$work/$variant" -o "$work/test-$variant"
+  "$work/test-$variant"
+done
+
+echo "StarfishMediaAPIs compatibility checks passed."
