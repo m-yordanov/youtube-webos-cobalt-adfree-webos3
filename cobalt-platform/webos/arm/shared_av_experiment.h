@@ -121,13 +121,15 @@ inline int SharedAvBackendMode() {
     const char* source = nullptr;
     int configured = ReadConfiguredSharedAvBackendMode(
         kVolatileSharedAvMarkerPath, persistent.c_str(), &source);
-    // webOS 3.x Starfish rejects the shared A/V Load (error 18/61456 on an
-    // LG UH600V, webos_release 2.2.3) while the legacy video-only decoder
-    // plays, so default to it there. Explicit overrides still win.
+    // webOS 3.x Starfish rejects VP9, and the legacy video-only backend
+    // loses the app's own audio once the hardware pipeline starts playing
+    // (LG UH600V, webos_release 2.2.3). Use the H.264 SDR shared session
+    // there; Opus is not advertised, so it carries AAC. Explicit overrides
+    // still win.
     const int webos_release = WebOsMajorVersion();
     if (source && std::strcmp(source, "default") == 0 && webos_release > 0 &&
         webos_release < 4) {
-      configured = 0;
+      configured = 1;
       source = "default for webos_release < 4";
     }
     std::fprintf(stderr, "[YTAF shared A/V] backend mode %d (%s)\n",

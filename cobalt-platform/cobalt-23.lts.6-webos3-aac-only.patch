@@ -1,0 +1,29 @@
+diff --git a/starboard/linux/shared/media_is_audio_supported.cc b/starboard/linux/shared/media_is_audio_supported.cc
+index bedb0c7..a04468d 100644
+--- a/starboard/linux/shared/media_is_audio_supported.cc
++++ b/starboard/linux/shared/media_is_audio_supported.cc
+@@ -18,6 +18,9 @@
+ #include "starboard/configuration.h"
+ #include "starboard/configuration_constants.h"
+ #include "starboard/media.h"
++#if defined(STARBOARD_WEBOS)
++#include "starboard/webos/arm/webos_version.h"
++#endif
+ 
+ using ::starboard::shared::starboard::media::MimeType;
+ 
+@@ -29,6 +32,14 @@ bool SbMediaIsAudioSupported(SbMediaAudioCodec audio_codec,
+   }
+ 
+   if (audio_codec == kSbMediaAudioCodecOpus) {
++#if defined(STARBOARD_WEBOS)
++    // webOS 3.x (webos_release < 4) Starfish plays H.264 with Opus silently
++    // (LG UH600V, webos_release 2.2.3), so YouTube must pick AAC there.
++    const int webos_major = ::starboard::shared::webos::WebOsMajorVersion();
++    if (webos_major > 0 && webos_major < 4) {
++      return false;
++    }
++#endif
+     return bitrate <= kSbMediaMaxAudioBitrateInBitsPerSecond;
+   }
+ 
