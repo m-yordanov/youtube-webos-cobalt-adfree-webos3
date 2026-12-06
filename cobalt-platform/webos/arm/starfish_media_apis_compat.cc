@@ -107,10 +107,24 @@ LegacyRoute g_legacy_routes[kLegacySlotCount];
 std::mutex g_legacy_slot_mutex;
 unsigned long long g_legacy_sequence = 0;
 
+// The webOS 3.x library numbers the state events one lower than the SDK
+// header from LOADCOMPLETED on (it has no PRELOADCOMPLETED). Observed on an
+// LG UH600V (webos_release 2.2.3): load completed arrives as 0x15, the unload
+// as 0x16 after Unload(), and Play()/Pause() report 0x19/0x1a. Without the
+// translation the video window is never attached (black picture) and every
+// unload wait times out.
+int TranslateLegacyEventType(int type) {
+  if (type >= 0x15 && type <= 0x1c) {
+    return type + 1;
+  }
+  return type;
+}
+
 void DispatchLegacyEvent(int slot,
-                         int type,
+                         int raw_type,
                          int64_t value,
                          const char* text) {
+  const int type = TranslateLegacyEventType(raw_type);
   LegacyRoute& route = g_legacy_routes[slot];
   // Held across the callback: once UNLOADCOMPLETED clears the route, no other
   // event can still be running into the owner, which may then free |data|.

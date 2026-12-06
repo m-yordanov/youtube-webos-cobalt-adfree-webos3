@@ -47,6 +47,8 @@ class StarfishMediaAPIs {
 enum PF_EVENT_T {
   PF_EVENT_TYPE_STR_STATE_UPDATE__LOADCOMPLETED = 0x16,
   PF_EVENT_TYPE_STR_STATE_UPDATE__UNLOADCOMPLETED = 0x17,
+  PF_EVENT_TYPE_STR_STATE_UPDATE__PLAYING = 0x1a,
+  PF_EVENT_TYPE_STR_STATE_UPDATE__ENDOFSTREAM = 0x1c,
 };
 EOF
 
@@ -141,11 +143,16 @@ static void OnEvent(int type, int64_t value, const char*, void* data) {
 }
 int main() {
   const bool legacy = std::strcmp(fake_variant(), "legacy") == 0;
+  // The webOS 3 library sends the state events one lower than the SDK.
+  const int raw_load = legacy ? 0x15 : PF_EVENT_TYPE_STR_STATE_UPDATE__LOADCOMPLETED;
+  const int raw_unload =
+      legacy ? 0x16 : PF_EVENT_TYPE_STR_STATE_UPDATE__UNLOADCOMPLETED;
   StarfishMediaAPIs api;
   Context context;
   assert(api.Load("{}", OnEvent, &context));
-  fake_fire(&api, PF_EVENT_TYPE_STR_STATE_UPDATE__LOADCOMPLETED, 42, "loaded");
+  fake_fire(&api, raw_load, 42, "loaded");
   assert(context.calls == 1 && context.last_value == 42);
+  assert(context.last_type == PF_EVENT_TYPE_STR_STATE_UPDATE__LOADCOMPLETED);
   for (int i = 0; i < 1000; ++i) {
     const std::string feed = api.Feed("x");
     assert(feed == (legacy ? "legacy-feed:x" : "modern-feed:x"));
@@ -159,12 +166,12 @@ int main() {
     StarfishMediaAPIs next;
     Context next_context;
     assert(next.Load("{}", OnEvent, &next_context));
-    fake_fire(&api, PF_EVENT_TYPE_STR_STATE_UPDATE__UNLOADCOMPLETED, 7,
-              "unloaded");
+    fake_fire(&api, raw_unload, 7, "unloaded");
     assert(context.calls == 2 && context.last_value == 7);
+    assert(context.last_type ==
+           PF_EVENT_TYPE_STR_STATE_UPDATE__UNLOADCOMPLETED);
     assert(next_context.calls == 0);
-    fake_fire(&next, PF_EVENT_TYPE_STR_STATE_UPDATE__LOADCOMPLETED, 11,
-              "loaded");
+    fake_fire(&next, raw_load, 11, "loaded");
     assert(next_context.calls == 1 && next_context.last_value == 11);
     assert(context.calls == 2);
     // A legacy pipeline that reported its unload is no longer routed.
@@ -172,6 +179,17 @@ int main() {
     assert(context.calls == (legacy ? 2 : 3));
     fake_fire(&next, 1, 13, "still routed");
     assert(next_context.calls == 2 && next_context.last_value == 13);
+    // Playing and end-of-stream follow the same shift; other types do not.
+    fake_fire(&next, legacy ? 0x19 : PF_EVENT_TYPE_STR_STATE_UPDATE__PLAYING,
+              14, "playing");
+    assert(next_context.last_type == PF_EVENT_TYPE_STR_STATE_UPDATE__PLAYING);
+    fake_fire(&next,
+              legacy ? 0x1b : PF_EVENT_TYPE_STR_STATE_UPDATE__ENDOFSTREAM, 15,
+              "eos");
+    assert(next_context.last_type ==
+           PF_EVENT_TYPE_STR_STATE_UPDATE__ENDOFSTREAM);
+    fake_fire(&next, 0x12, 16, "error");
+    assert(next_context.last_type == 0x12);
   }
   // Many loads without unloads must keep routing the newest pipelines.
   for (int i = 0; i < 40; ++i) {
